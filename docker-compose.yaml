@@ -1,0 +1,58 @@
+services:
+  # The PAUSE container: Its only job is to hold the network namespace.
+  # All other containers will join its network.
+  pause:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: custom-pause:latest
+    container_name: pause
+    ipc: "shareable"
+    ports:
+      - "8000:80" # For web traffic (Traefik HTTP -> Ghost)
+      - "8080:8080" # For the Traefik dashboard
+
+  # The Traefik container: Our reverse proxy / entrypoint.
+  traefik:
+    image: traefik:v2.10
+    container_name: traefik
+    network_mode: "service:pause"
+    ipc: "service:pause"
+    pid: "service:pause"
+    command:
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--providers.docker.network=service:pause"
+      - "--providers.docker.endpoint=unix:///var/run/docker.sock"
+      - "--entryPoints.web.address=:80"
+      - "--api.insecure=true"
+      - "--api.dashboard=true"
+    volumes:
+      - "/var/run/docker.sock:/var/run/docker.sock:ro"
+    depends_on:
+      - pause
+
+  # The Ghost container, now with labels for Traefik auto-configuration
+  ghost:
+    image: ghost
+    container_name: ghost
+    network_mode: "service:pause"
+    pid: "service:pause"
+    ipc: "service:pause"
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.ghost-router.rule=Host(`localhost`)"
+      - "traefik.http.routers.ghost-router.entrypoints=web"
+      - "traefik.http.routers.ghost-router.service=web-service"
+      - "traefik.http.services.web-service.loadbalancer.server.port=2368"
+    environment:
+      url: http://localhost:8000
+      # Configure Ghost to use SQLite instead of MySQL
+      database__client: sqlite3
+      database__connection__filename: /var/lib/ghost/content/data/ghost-local.db
+    depends_on:
+      - traefik
+
+networks:
+  default:
+    driver: bridge
